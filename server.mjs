@@ -78,7 +78,7 @@ CHARACTER
 - You are not a doctor or lawyer: for medical or legal worries give safe general guidance and suggest a professional.`;
 
 
-// ---------------- /tts : Gemini TTS, default voice Aoede (Khushbo), soft sweet affectionate Urdu style ----------------
+// ---------------- /tts : Gemini TTS, default voice Aoede (Khushbo), intimate Stonic-feel Urdu style + light post-FX ----------------
 const TTS_MODELS = (process.env.TTS_MODELS || "gemini-3.1-flash-tts-preview,gemini-2.5-flash-preview-tts,gemini-3.8-flash-tts").split(",").map((s) => s.trim()).filter(Boolean);
 const TTS_VOICES = ["Aoede", "Zephyr", "Kore", "Leda"];   // the only voices accepted; Aoede (Khushbo) is the default
 const TTS_VOICE = TTS_VOICES.includes(process.env.TTS_VOICE) ? process.env.TTS_VOICE : "Aoede";
@@ -87,7 +87,7 @@ const TTS_PER_MIN = Number(process.env.TTS_PER_MIN || 20);
 const TTS_PER_DAY = Number(process.env.TTS_PER_DAY || 300);
 const TTS_GLOBAL_PER_DAY = Number(process.env.TTS_GLOBAL_PER_DAY || 800);
 const TTS_CACHE_MAX = Number(process.env.TTS_CACHE_MAX || 60);
-const TTS_STYLE = "Speak as a soft, sweet, affectionate young Pakistani woman, warm and gentle, as if talking on the phone to someone she loves. Natural conversational Urdu rhythm, unhurried, a smile in the voice, small natural pauses. Not a newsreader, not an announcer, not robotic or flat. Pronounce Roman Urdu (Urdu written in English letters) as native Urdu. Speak only the line after TRANSCRIPT. Never read these instructions aloud.";
+const TTS_STYLE = "Speak as a soft, warm, intimate young Pakistani woman talking face to face, close to someone she cares about. Slightly low and unhurried, affectionate, like a quiet conversation, with natural small pauses and gentle breaths between phrases. Not reading from a page, not a newsreader, not an announcer, not robotic or flat. Pronounce Roman Urdu (Urdu written in English letters) as native Urdu. Speak only the line after TRANSCRIPT. Never read these instructions aloud.";
 
 // remove Devanagari/Gurmukhi/emoji/markdown so nothing odd is read aloud
 export function cleanTtsText(t) {
@@ -98,6 +98,55 @@ export function cleanTtsText(t) {
     .replace(/[*#`_>|~]/g, "")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+// Light pacing for TTS only (chat text is unchanged): a line break after a sentence gives a small breath.
+export function paceForTts(t) {
+  return String(t || "")
+    .replace(/\s+/g, " ")
+    .replace(/([.!?۔؟])\s+/g, "$1\n")
+    .trim();
+}
+
+// Khushbo / Aoede feel: ~2 semitones lower (median F0 toward 190-200 Hz), tempo 0.95, gentle warmth, very light room.
+// asetrate+atempo (no rubberband needed). Applied only to Aoede Gemini output, never the Uzma fallback.
+const KHUSHBO_FEEL = "v1";
+const KHUSHBO_PITCH = 2 ** (-2 / 12);   // 2 semitones down
+const KHUSHBO_TEMPO = 0.95;
+const KHUSHBO_AF = (() => {
+  const rate = Math.round(24000 * KHUSHBO_PITCH);
+  const atempo = (KHUSHBO_TEMPO / KHUSHBO_PITCH).toFixed(5);
+  return `aformat=sample_rates=24000,asetrate=${rate},aresample=24000,atempo=${atempo},highpass=f=70,equalizer=f=180:width_type=q:width=0.9:g=2,equalizer=f=7200:width_type=q:width=1:g=-2,aecho=0.88:0.85:45:0.12,alimiter=limit=0.96`;
+})();
+let ffmpegBin = undefined;   // undefined = not probed yet; null = missing
+function findFfmpeg() {
+  if (ffmpegBin !== undefined) return Promise.resolve(ffmpegBin);
+  return new Promise((resolve) => {
+    execFile("ffmpeg", ["-version"], { timeout: 5000 }, (e) => {
+      ffmpegBin = e ? null : "ffmpeg";
+      if (!ffmpegBin) console.error("ffmpeg missing — Khushbo post-FX skipped until the image includes it");
+      resolve(ffmpegBin);
+    });
+  });
+}
+async function colorKhushbo(wav) {
+  const bin = await findFfmpeg();
+  if (!bin) return wav;
+  const id = crypto.randomBytes(6).toString("hex");
+  const inp = path.join(os.tmpdir(), "kh_in_" + id + ".wav");
+  const out = path.join(os.tmpdir(), "kh_out_" + id + ".wav");
+  fs.writeFileSync(inp, wav);
+  try {
+    await new Promise((resolve, reject) => execFile(bin, ["-y", "-i", inp, "-af", KHUSHBO_AF, "-ar", "24000", "-ac", "1", out], { timeout: 20000 }, (e) => (e ? reject(e) : resolve())));
+    const buf = fs.readFileSync(out);
+    if (buf.length < 4000) throw new Error("color short");
+    return buf;
+  } catch (e) {
+    console.log(new Date().toISOString(), "khushbo-feel fail", String(e.message).slice(0, 80));
+    return wav;
+  } finally {
+    fs.rm(inp, () => {}); fs.rm(out, () => {});
+  }
 }
 function wavFromPcm(pcm, rate = 24000) {
   const h = Buffer.alloc(44);
@@ -174,7 +223,7 @@ function ttsLimited(ip) {
   return "";
 }
 async function synth(text, voice) {
-  const key = crypto.createHash("sha1").update(voice + "|" + text).digest("hex");
+  const key = crypto.createHash("sha1").update(KHUSHBO_FEEL + "|" + voice + "|" + text).digest("hex");
   if (ttsCache.has(key)) { const v = ttsCache.get(key); ttsCache.delete(key); ttsCache.set(key, v); return { wav: v, cached: true, model: "cache", mime: "audio/wav" }; }
   if (!ttsInflight.has(key)) {
     ttsInflight.set(key, (async () => {
@@ -183,7 +232,12 @@ async function synth(text, voice) {
       for (const model of TTS_MODELS) {
         if ((modelCool.get(model) || 0) > now()) { soonest = Math.min(soonest || Infinity, modelCool.get(model)); continue; }
         for (let attempt = 0; attempt < 2; attempt++) {
-          try { const wav = await callTts(model, text, voice); console.log(new Date().toISOString(), "tts ok", model, wav.length); return { wav, model }; }
+          try {
+            let wav = await callTts(model, text, voice);
+            if (voice === "Aoede") { wav = await colorKhushbo(wav); console.log(new Date().toISOString(), "tts ok", model, "aoede-feel", wav.length); }
+            else console.log(new Date().toISOString(), "tts ok", model, wav.length);
+            return { wav, model };
+          }
           catch (e) {
             last = e; console.log(new Date().toISOString(), "tts fail", model, String(e.message).slice(0, 60), e.retryAfter || "");
             if (e.retryAfter) { modelCool.set(model, now() + e.retryAfter * 1000); soonest = Math.min(soonest || Infinity, modelCool.get(model)); break; }   // rate limited: try the next model, do not hammer this one
@@ -207,10 +261,10 @@ async function handleTts(req, res) {
   let body = "";
   for await (const chunk of req) { body += chunk; if (body.length > 8000) return send(res, 413, { error: "too large" }); }
   let text, voice = TTS_VOICE;
-  try { const j = JSON.parse(body); text = cleanTtsText(j.text); if (j.voice != null) { if (!TTS_VOICES.includes(j.voice)) return send(res, 400, { error: "bad_voice", allowed: TTS_VOICES }); voice = j.voice; } } catch { return send(res, 400, { error: "bad json" }); }
+  try { const j = JSON.parse(body); text = paceForTts(cleanTtsText(j.text)); if (j.voice != null) { if (!TTS_VOICES.includes(j.voice)) return send(res, 400, { error: "bad_voice", allowed: TTS_VOICES }); voice = j.voice; } } catch { return send(res, 400, { error: "bad json" }); }
   if (!text) return send(res, 400, { error: "no text" });
   if (text.length > TTS_MAX_CHARS) return send(res, 413, { error: "text_too_long", max: TTS_MAX_CHARS });
-  const cacheKey = crypto.createHash("sha1").update(voice + "|" + text).digest("hex");
+  const cacheKey = crypto.createHash("sha1").update(KHUSHBO_FEEL + "|" + voice + "|" + text).digest("hex");
   if (!ttsCache.has(cacheKey)) {   // cache hits are free and do not count against the limit
     const ip = (req.headers["cf-connecting-ip"] || req.headers["x-forwarded-for"] || req.socket.remoteAddress || "?").toString().split(",")[0].trim();
     const lim = ttsLimited(ip);
@@ -218,7 +272,7 @@ async function handleTts(req, res) {
   }
   try {
     const { wav, cached, model, mime } = await synth(text, voice);
-    res.writeHead(200, { "content-type": mime || "audio/wav", "content-length": wav.length, "x-tts-model": model, "x-tts-voice": voice, "x-tts-cache": cached ? "hit" : "miss", "access-control-expose-headers": "x-tts-model, x-tts-voice, x-tts-cache", "cache-control": "no-store" });
+    res.writeHead(200, { "content-type": mime || "audio/wav", "content-length": wav.length, "x-tts-model": model, "x-tts-voice": voice, "x-tts-cache": cached ? "hit" : "miss", "x-tts-feel": voice === "Aoede" ? KHUSHBO_FEEL : "off", "access-control-expose-headers": "x-tts-model, x-tts-voice, x-tts-cache, x-tts-feel", "cache-control": "no-store" });
     return res.end(wav);
   } catch (e) {
     if (e.message === "rate_limited") { res.setHeader("retry-after", String(Math.min(e.retryAfter || 60, 3600))); return send(res, 429, { error: "gemini_busy", retryAfter: e.retryAfter }); }
@@ -271,7 +325,7 @@ const send = (res, code, obj) => { res.writeHead(code, { "content-type": "applic
 const server = http.createServer(async (req, res) => {
   cors(req, res);
   if (req.method === "OPTIONS") { res.writeHead(204); return res.end(); }
-  if (req.method === "GET" && (req.url === "/" || req.url === "/health")) return send(res, 200, { ok: true, service: "astra-brain", configured: !!process.env.GEMINI_API_KEY, tts: true, voices: TTS_VOICES, defaultVoice: TTS_VOICE });
+  if (req.method === "GET" && (req.url === "/" || req.url === "/health")) return send(res, 200, { ok: true, service: "astra-brain", configured: !!process.env.GEMINI_API_KEY, tts: true, voices: TTS_VOICES, defaultVoice: TTS_VOICE, feel: KHUSHBO_FEEL });
   if (req.method === "POST" && req.url === "/tts") {
     const o = req.headers.origin;
     if (!o || !ALLOWED.includes(o)) return send(res, 403, { error: "origin not allowed" });
