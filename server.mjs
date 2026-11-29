@@ -310,7 +310,7 @@ async function callGemini(model, contents, appendix, timeoutMs = 14000, search =
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(timeoutMs)
   });
-  if (!r.ok) throw new Error("upstream " + r.status);
+  if (!r.ok) { let d = ""; if (search) { try { d = " " + (await r.text()).replace(/\s+/g, " ").slice(0, 220); } catch {} } throw new Error("upstream " + r.status + d); }
   const j = await r.json();
   const txt = (j?.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("").trim();
   if (!txt) throw new Error("empty");
@@ -318,6 +318,7 @@ async function callGemini(model, contents, appendix, timeoutMs = 14000, search =
 }
 
 // ---------------- web search ----------------
+let groundCool = 0;   // when Google Search grounding is rate limited on every model, skip it for a few minutes (the free search takes over)
 // 1) Gemini google_search grounding (real Google results, cited). 2) free fallback: DuckDuckGo HTML, then Wikipedia. Sources are {title,url} (max 3).
 export function groundingSources(j) {
   const gm = j?.candidates?.[0]?.groundingMetadata || {};
@@ -340,7 +341,7 @@ async function resolveUrl(u) {   // grounding links are vertexaisearch redirects
   return u;
 }
 async function finishSources(list) { return Promise.all((list || []).map(async (x) => ({ title: x.title, url: await resolveUrl(x.url) }))); }
-const decodeHtml = (t) => String(t || "").replace(/<[^>]*>/g, "").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#x27;|&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/\s+/g, " ").trim();
+const decodeHtml = (t) => String(t || "").replace(/<[^>]*>/g, "").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#x27;|&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&nbsp;/g, " ").replace(/&#(\d+);/g, (m, n) => { try { return String.fromCodePoint(Number(n)); } catch { return " "; } }).replace(/\s+/g, " ").trim();
 export function parseDdg(html) {
   const out = [];
   const rx = /class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>[\s\S]*?class="result__snippet"[^>]*>([\s\S]*?)<\/a>/g;
@@ -352,8 +353,32 @@ export function parseDdg(html) {
   }
   return out;
 }
+export function parseBing(html) {
+  const out = [];
+  for (const it of String(html).match(/<li class="b_algo"[\s\S]*?<\/li>/g) || []) {
+    const m = /<h2[^>]*><a[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/.exec(it); if (!m) continue;
+    let url = m[1].replace(/&amp;/g, "&");
+    if (/bing\.com\/ck\/a/.test(url)) {   // click-tracking link: the real address is base64 in u=a1...
+      const u = /[?&]u=a1([^&]+)/.exec(url);
+      try { if (u) { let b = u[1].replace(/-/g, "+").replace(/_/g, "/"); b += "=".repeat((4 - (b.length % 4)) % 4); url = Buffer.from(b, "base64").toString("utf8"); } } catch {}
+    }
+    url = url.replace(/[?&]msockid=[^&]*/, "");
+    const sn = /<p[^>]*>([\s\S]*?)<\/p>/.exec(it) || /class="b_caption"[^>]*>([\s\S]*?)<\/div>/.exec(it);
+    if (/^https?:\/\//.test(url)) out.push({ title: decodeHtml(m[2]).slice(0, 100), url, snippet: decodeHtml(sn ? sn[1] : "").slice(0, 300) });
+    if (out.length >= 5) break;
+  }
+  return out;
+}
+export function cleanSearchQuery(q) {   // drop Roman-Urdu filler and "search kar ke batao" so the engine sees the topic
+  const c = String(q || "").replace(/\b(search|serch|google|dhoondo|dhundo|talash|kar|kr|ke|k|karke|krke|btao|batao|bata|do|dena|mje|mujhe|mujhay|mjhe|please|plz|zara|kya|kia|hai|hain|jo|ne|ka|ki|liye|ko|se|aur|phir|ab|dobara|bande|banda|banai|banaya|banayi)\b/gi, " ").replace(/[,.;:!?]+/g, " ").replace(/\s+/g, " ").trim();
+  return (c.length >= 4 ? c : String(q || "")).slice(0, 200);
+}
 export async function freeSearch(query) {
-  const q = String(query || "").slice(0, 200);
+  const q = cleanSearchQuery(query);
+  try {
+    const r = await fetch("https://www.bing.com/search?setlang=en&q=" + encodeURIComponent(q), { headers: { "user-agent": "Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0", "accept-language": "en-US,en;q=0.9" }, signal: AbortSignal.timeout(7000) });
+    if (r.ok) { const res = parseBing(await r.text()); if (res.length) return res; }
+  } catch {}
   try {
     const r = await fetch("https://html.duckduckgo.com/html/?q=" + encodeURIComponent(q), { headers: { "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AstraBrain/1.0" }, signal: AbortSignal.timeout(7000) });
     if (r.ok) { const res = parseDdg(await r.text()); if (res.length) return res; }
@@ -378,14 +403,14 @@ export function searchQueryFrom(msgs) {   // msgs: [{role,text}]; a bare "search
 async function groundedNotes(query, timeoutMs = 18000) {   // facts + sources for providers that cannot search themselves (Groq, OpenAI, Pollinations...)
   const contents = [{ role: "user", parts: [{ text: query }] }];
   const instr = "You are a research helper. Search the web and write compact factual notes (max 140 words, plain text, no markdown, no links) that answer the question with the most current facts, names and dates you found. If you find nothing reliable, say exactly: NOTHING FOUND.";
-  for (const model of MODELS) {
+  if (Date.now() > groundCool) for (const model of MODELS) {
     try {
       const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
         method: "POST", headers: { "content-type": "application/json", "x-goog-api-key": process.env.GEMINI_API_KEY },
         body: JSON.stringify({ systemInstruction: { parts: [{ text: instr }] }, contents, tools: [{ google_search: {} }], generationConfig: { temperature: 0.2, maxOutputTokens: 500 } }),
         signal: AbortSignal.timeout(timeoutMs)
       });
-      if (!r.ok) continue;
+      if (!r.ok) { if (r.status === 429) groundCool = Date.now() + 120000; continue; }
       const j = await r.json();
       const txt = (j?.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("").trim();
       if (txt && !/NOTHING FOUND/.test(txt)) return { notes: txt.slice(0, 1200), sources: await finishSources(groundingSources(j)), via: "gemini-google-search " + model };
@@ -485,15 +510,18 @@ const server = http.createServer(async (req, res) => {
   const modelNote = (model) => "\n\nANSWERING RIGHT NOW: this reply is produced by Gemini model " + model + " through Astra Brain (a Google Gemini model behind her own proxy, not OpenAI). If he asks which mind or model you use, say exactly that, honestly.";
   // web search on: Gemini + Google Search grounding first (cited sources); if that fails everywhere, a free search (DuckDuckGo / Wikipedia) feeds a normal answer
   if (wantSearch && !images.length) {
-    for (const model of MODELS) {
+    let n429 = 0, nTry = 0;
+    if (Date.now() > groundCool) for (const model of MODELS) {
       const left = until - Date.now();
       if (left < 5000) break;
+      nTry++;
       try {
         const g = await callGemini(model, contents, extra + "\n\n" + SEARCH_ON + modelNote(model), Math.min(22000, left), true);
         console.log(new Date().toISOString(), "ok search", model, "sources", g.sources.length);
         return send(res, 200, { reply: g.txt, model, searched: true, sources: await finishSources(g.sources), queries: g.queries.slice(0, 3) });
-      } catch (e) { console.log(new Date().toISOString(), "fail search", model, String(e.message).slice(0, 60)); }
+      } catch (e) { if (/upstream 429/.test(String(e.message))) n429++; console.log(new Date().toISOString(), "fail search", model, String(e.message).slice(0, 300)); }
     }
+    if (nTry && n429 === nTry) { groundCool = Date.now() + 300000; console.log(new Date().toISOString(), "google_search grounding rate limited: free search for 5 min"); }
     const fr = await freeSearch(searchQueryFrom(msgs));
     if (fr.length) {
       const ctx = "FREE WEB SEARCH RESULTS (fetched just now; answer from them, say if they do not answer it; no links in your text):\n" + fr.map((x, i) => `[${i + 1}] ${x.title}: ${x.snippet}`).join("\n");
