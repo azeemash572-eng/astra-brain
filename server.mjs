@@ -373,30 +373,38 @@ export function cleanSearchQuery(q) {   // drop Roman-Urdu filler and "search ka
   const c = String(q || "").replace(/\b(search|serch|google|dhoondo|dhundo|talash|kar|kr|ke|k|karke|krke|btao|batao|bata|do|dena|mje|mujhe|mujhay|mjhe|please|plz|zara|kya|kia|hai|hain|jo|ne|ka|ki|liye|ko|se|aur|phir|ab|dobara|bande|banda|banai|banaya|banayi|kaun|kon|abhi)\b/gi, " ").replace(/[,.;:!?]+/g, " ").replace(/\s+/g, " ").trim();
   return (c.length >= 4 ? c : String(q || "")).slice(0, 200);
 }
-async function oneSearch(q) {
+const BAD_RESULT = /porn|xxx|xnxx|xvideos|bokep|bokepi|sex(?!ton)|nude|escort|onlyfans|hentai|erotic|camgirl|casino|betting|slot ?gacor|viagra|jav\b|desi ?(mms|video)|adult/i;
+const okResult = (x) => !BAD_RESULT.test(x.url + " " + x.title) && !/\b(porn|xxx|nude|sex videos?|bokep)\b/i.test(x.snippet);
+async function bingSearch(q) {
   try {
-    const r = await fetch("https://www.bing.com/search?setlang=en&cc=US&mkt=en-US&q=" + encodeURIComponent(q), { headers: { "user-agent": "Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0", "accept-language": "en-US,en;q=0.9" }, signal: AbortSignal.timeout(7000) });
-    if (r.ok) { const res = parseBing(await r.text()); if (res.length) return { engine: "bing", res }; }
+    const r = await fetch("https://www.bing.com/search?setlang=en&cc=US&mkt=en-US&adlt=strict&q=" + encodeURIComponent(q), { headers: { "user-agent": "Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0", "accept-language": "en-US,en;q=0.9" }, signal: AbortSignal.timeout(7000) });
+    if (r.ok) return parseBing(await r.text());
   } catch {}
+  return [];
+}
+async function ddgSearch(q) {
   try {
-    const r = await fetch("https://html.duckduckgo.com/html/?q=" + encodeURIComponent(q), { headers: { "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AstraBrain/1.0" }, signal: AbortSignal.timeout(7000) });
-    if (r.ok) { const res = parseDdg(await r.text()); if (res.length) return { engine: "ddg", res }; }
+    const r = await fetch("https://html.duckduckgo.com/html/?kp=1&q=" + encodeURIComponent(q), { headers: { "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AstraBrain/1.0" }, signal: AbortSignal.timeout(7000) });
+    if (r.ok) return parseDdg(await r.text());
   } catch {}
+  return [];
+}
+async function wikiSearch(q) {
   try {
     const r = await fetch("https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&srlimit=4&srsearch=" + encodeURIComponent(q), { signal: AbortSignal.timeout(6000) });
     if (r.ok) {
       const j = await r.json();
-      const res = (j?.query?.search || []).map((x) => ({ title: x.title, url: "https://en.wikipedia.org/wiki/" + encodeURIComponent(String(x.title).replace(/ /g, "_")), snippet: decodeHtml(x.snippet) }));
-      if (res.length) return { engine: "wikipedia", res };
+      return (j?.query?.search || []).map((x) => ({ title: x.title, url: "https://en.wikipedia.org/wiki/" + encodeURIComponent(String(x.title).replace(/ /g, "_")), snippet: decodeHtml(x.snippet) }));
     }
   } catch {}
-  return { engine: "none", res: [] };
+  return [];
 }
-export function rankResults(results, query) {   // keep the results that actually mention the topic words (Bing mixes in unrelated hits)
+export function rankResults(results, query, must = "") {   // keep only safe results that really mention the topic words (search engines mix in unrelated or spam hits)
   const terms = [...new Set(String(query).toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 2))];
-  const score = (x) => { const t = (x.title + " " + x.snippet + " " + x.url).toLowerCase(); return terms.reduce((n, w) => n + (t.includes(w) ? 1 : 0), 0); };
+  const text = (x) => (x.title + " " + x.snippet + " " + x.url).toLowerCase();
+  const score = (x) => terms.reduce((n, w) => n + (text(x).includes(w) ? 1 : 0), 0);
   const seen = new Set(); const all = [];
-  for (const x of results) { if (seen.has(x.url)) continue; seen.add(x.url); all.push({ x, s: score(x) }); }
+  for (const x of results) { if (seen.has(x.url) || !okResult(x)) continue; seen.add(x.url); if (must && !text(x).includes(must)) continue; all.push({ x, s: score(x) }); }
   all.sort((a, b) => b.s - a.s);
   const best = all.length ? all[0].s : 0;
   return all.filter((o) => o.s >= Math.max(1, Math.ceil(best / 2))).map((o) => o.x).slice(0, 5);
@@ -417,21 +425,24 @@ export async function enrichResults(list) {
   const digs = await Promise.all(top.map((x) => pageDigest(x.url)));
   return list.map((x, i) => (digs[i] ? { ...x, snippet: (x.snippet + " || PAGE: " + digs[i]).slice(0, 1000) } : x));
 }
-export function searchVariants(q) {   // several phrasings: Bing's results for a short, obscure name vary a lot between networks
+export function searchVariants(q) {   // several phrasings: a short, obscure name gets very different results on different networks
   const words = q.split(" ").filter(Boolean);
   const caps = []; for (const w of words) { if (/^[A-Z0-9]/.test(w)) caps.push(w); else if (caps.length) break; }
-  const name = caps.length >= 2 ? caps.join(" ") : caps[0] || "";
-  const rest = words.filter((w) => !caps.includes(w)).join(" ");
+  const name = caps.slice(0, caps.length >= 2 ? 2 : 1).join(" ");
+  const must = name ? name.split(" ")[0].toLowerCase() : "";
   const out = [q];
-  if (name) { out.push('"' + name + '" ' + rest); out.push(name + " " + (rest || "") + " official website about"); }
-  return [...new Set(out.map((x) => x.replace(/\s+/g, " ").trim()).filter(Boolean))].slice(0, 3);
+  if (name) { out.push('"' + name + '"'); out.push(name + " software app official site"); }
+  return { vars: [...new Set(out.map((x) => x.replace(/\s+/g, " ").trim()).filter(Boolean))].slice(0, 3), must: must.length >= 4 ? must : "" };
 }
 export async function freeSearch(query) {
   const q = cleanSearchQuery(query);
-  const vars = searchVariants(q);
-  const runs = await Promise.all(vars.map((v) => oneSearch(v)));
-  const merged = rankResults(runs.flatMap((r) => r.res), q);
-  console.log(new Date().toISOString(), "free-search", JSON.stringify(vars), runs.map((r) => r.engine + ":" + r.res.length).join(","), "->", merged.map((x) => x.url.replace(/^https?:\/\/(www\.)?/, "").split("/")[0]).join(" "));
+  const { vars, must } = searchVariants(q);
+  let engines = "bing";
+  let pool = (await Promise.all(vars.map(bingSearch))).flat();
+  let merged = rankResults(pool, q, must);
+  if (!merged.length) { engines += "+ddg"; pool = (await Promise.all(vars.map(ddgSearch))).flat(); merged = rankResults(pool, q, must); }
+  if (!merged.length) { engines += "+wiki"; pool = (await Promise.all(vars.slice(0, 2).map((v) => wikiSearch(v.replace(/"/g, ""))))).flat(); merged = rankResults(pool, q, must); }
+  console.log(new Date().toISOString(), "free-search", JSON.stringify(vars), "must=" + must, engines, "->", merged.map((x) => x.url.replace(/^https?:\/\/(www\.)?/, "").split("/")[0]).join(" ") || "nothing");
   return await enrichResults(merged);
 }
 const SEARCH_ON = "WEB SEARCH IS ON: you have live Google Search in this chat. Use it whenever his question is about real-world or current facts (people, companies, products, software, places, news, prices, results, dates) or you are not completely sure. Search first, then answer from what you found in your usual warm Roman Urdu with feminine grammar. Never say you cannot search the internet and never say you do not know before searching. If the search finds nothing clear, say that honestly. Do not paste links or numbered source lists in your text: the app shows the sources under your answer. If his message only says \"search kar ke batao\" or similar, search for the topic of the conversation so far.";
