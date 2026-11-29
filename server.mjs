@@ -377,7 +377,7 @@ const BAD_RESULT = /porn|xxx|xnxx|xvideos|bokep|bokepi|sex(?!ton)|nude|escort|on
 const okResult = (x) => !BAD_RESULT.test(x.url + " " + x.title) && !/\b(porn|xxx|nude|sex videos?|bokep)\b/i.test(x.snippet);
 async function bingSearch(q) {
   try {
-    const r = await fetch("https://www.bing.com/search?setlang=en&cc=US&mkt=en-US&adlt=strict&q=" + encodeURIComponent(q), { headers: { "user-agent": "Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0", "accept-language": "en-US,en;q=0.9" }, signal: AbortSignal.timeout(7000) });
+    const r = await fetch("https://www.bing.com/search?setlang=en&adlt=strict&q=" + encodeURIComponent(q), { headers: { "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36", "accept-language": "en-US,en;q=0.9", accept: "text/html,application/xhtml+xml" }, signal: AbortSignal.timeout(7000) });
     if (r.ok) return parseBing(await r.text());
   } catch {}
   return [];
