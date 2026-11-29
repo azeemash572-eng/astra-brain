@@ -438,9 +438,11 @@ export async function freeSearch(query) {
   const q = cleanSearchQuery(query);
   const { vars, must } = searchVariants(q);
   let engines = "bing";
+  const dm = (p) => p.map((x) => x.url.replace(/^https?:\/\/(www\.)?/, "").split("/")[0]).join(",") || "-";
   let pool = (await Promise.all(vars.map(bingSearch))).flat();
+  console.log("free-search pool bing:", dm(pool));
   let merged = rankResults(pool, q, must);
-  if (!merged.length) { engines += "+ddg"; pool = (await Promise.all(vars.map(ddgSearch))).flat(); merged = rankResults(pool, q, must); }
+  if (!merged.length) { engines += "+ddg"; pool = (await Promise.all(vars.map(ddgSearch))).flat(); console.log("free-search pool ddg:", dm(pool)); merged = rankResults(pool, q, must); }
   if (!merged.length) { engines += "+wiki"; pool = (await Promise.all(vars.slice(0, 2).map((v) => wikiSearch(v.replace(/"/g, ""))))).flat(); merged = rankResults(pool, q, must); }
   console.log(new Date().toISOString(), "free-search", JSON.stringify(vars), "must=" + must, engines, "->", merged.map((x) => x.url.replace(/^https?:\/\/(www\.)?/, "").split("/")[0]).join(" ") || "nothing");
   return await enrichResults(merged);
