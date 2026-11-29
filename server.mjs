@@ -452,6 +452,30 @@ export async function freeSearch(query) {
   console.log(new Date().toISOString(), "free-search", JSON.stringify(vars), "must=" + must, engines, "->", merged.map((x) => x.url.replace(/^https?:\/\/(www\.)?/, "").split("/")[0]).join(" ") || "nothing");
   return await enrichResults(merged);
 }
+
+async function dbgEngines(q) {
+  const UA = BING_UAS[0]; const e = encodeURIComponent(q); const out = {};
+  const dom = (arr) => arr.map((x) => x.replace(/^https?:\/\/(www\.)?/, "").split("/")[0]).join(",");
+  const T = {
+    rss: "https://www.bing.com/search?format=rss&q=" + e,
+    rss2: "https://www.bing.com/search?q=" + e + "&format=rss&count=10",
+    cn: "https://cn.bing.com/search?q=" + e + "&ensearch=1",
+    www4: "https://www4.bing.com/search?q=" + e,
+    news: "https://www.bing.com/news/search?q=" + e + "&format=rss",
+    searx: "https://searx.tiekoetter.com/search?q=" + e,
+    sp: "https://www.startpage.com/sp/search?query=" + e,
+    ddgl: "https://duckduckgo.com/html/?q=" + e,
+    yh: "https://search.yahoo.com/search?ei=UTF-8&p=" + e + "&fr=sfp",
+    yahoo2: "https://uk.search.yahoo.com/search?p=" + e,
+    plain: "https://www.bing.com/search?q=" + e,
+  };
+  await Promise.all(Object.entries(T).map(async ([k, u]) => {
+    try { const r = await fetch(u, { headers: { "user-agent": UA, "accept-language": "en-US,en;q=0.9" }, signal: AbortSignal.timeout(9000) }); const t = await r.text();
+      const links = (t.match(/<link>(https?:[^<]+)<\/link>/g) || []).map((x) => x.slice(6, -7)).concat(parseBing(t).map((x) => x.url)).concat((t.match(/href="(https?:\/\/[^"]+)"/g) || []).map((x) => x.slice(6, -1)).filter((x) => !/bing\.com|microsoft\.com|yahoo\.com|startpage|duckduckgo|searx|w3\.org/.test(x)));
+      out[k] = { st: r.status, n: t.length, stonic: (t.match(/stonicai/gi) || []).length, d: dom(links.slice(0, 8)) }; } catch (err) { out[k] = String(err.cause?.code || err.message).slice(0, 50); }
+  }));
+  return out;
+}
 const SEARCH_ON = "WEB SEARCH IS ON: you have live Google Search in this chat. Use it whenever his question is about real-world or current facts (people, companies, products, software, places, news, prices, results, dates) or you are not completely sure. Search first, then answer from what you found in your usual warm Roman Urdu with feminine grammar. Never say you cannot search the internet and never say you do not know before searching. If the search finds nothing clear, say that honestly. Do not paste links or numbered source lists in your text: the app shows the sources under your answer. If his message only says \"search kar ke batao\" or similar, search for the topic of the conversation so far.";
 export function searchQueryFrom(msgs) {   // msgs: [{role,text}]; a bare "search karke batao" borrows the topic of the previous user turn
   const users = msgs.filter((m) => m.role === "user").map((m) => m.text.trim()).filter(Boolean);
@@ -498,6 +522,7 @@ const server = http.createServer(async (req, res) => {
     if (!o || !ALLOWED.includes(o)) return send(res, 403, { error: "origin not allowed" });
     return handleTts(req, res);
   }
+  if (req.method === "GET" && req.url.startsWith("/dbg-engines")) { const q = decodeURIComponent((req.url.split("q=")[1] || "Stonic AI").replace(/\+/g, " ")); const o = await dbgEngines(q); res.writeHead(200, { "content-type": "application/json" }); return res.end(JSON.stringify(o)); }
   if (req.method === "POST" && req.url === "/search") {   // web facts for providers that cannot search themselves (Groq, OpenAI, Pollinations...)
     const o = req.headers.origin;
     if (!o || !ALLOWED.includes(o)) return send(res, 403, { error: "origin not allowed" });
