@@ -377,7 +377,7 @@ const BAD_RESULT = /porn|xxx|xnxx|xvideos|bokep|bokepi|sex(?!ton)|nude|escort|on
 const okResult = (x) => !BAD_RESULT.test(x.url + " " + x.title) && !/\b(porn|xxx|nude|sex videos?|bokep)\b/i.test(x.snippet);
 async function bingSearch(q) {
   try {
-    const r = await fetch("https://www.bing.com/search?setlang=en&adlt=strict&q=" + encodeURIComponent(q), { headers: { "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36", "accept-language": "en-US,en;q=0.9", accept: "text/html,application/xhtml+xml" }, signal: AbortSignal.timeout(7000) });
+    const r = await fetch("https://www.bing.com/search?q=" + encodeURIComponent(q), { headers: { "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36", "accept-language": "en-US,en;q=0.9" }, signal: AbortSignal.timeout(7000) });
     if (r.ok) return parseBing(await r.text());
   } catch {}
   return [];
@@ -431,7 +431,7 @@ export function searchVariants(q) {   // several phrasings: a short, obscure nam
   const name = caps.slice(0, caps.length >= 2 ? 2 : 1).join(" ");
   const must = name ? name.split(" ")[0].toLowerCase() : "";
   const out = [q];
-  if (name) { out.push('"' + name + '"'); out.push(name + " software app official site"); }
+  if (name) { out.push('"' + name + '" ' + words.filter((w) => /^(windows|android|iphone|mac|linux)$/i.test(w)).join(" ")); out.push('"' + name + '"'); }
   return { vars: [...new Set(out.map((x) => x.replace(/\s+/g, " ").trim()).filter(Boolean))].slice(0, 3), must: must.length >= 4 ? must : "" };
 }
 export async function freeSearch(query) {
@@ -446,48 +446,6 @@ export async function freeSearch(query) {
   if (!merged.length) { engines += "+wiki"; pool = (await Promise.all(vars.slice(0, 2).map((v) => wikiSearch(v.replace(/"/g, ""))))).flat(); merged = rankResults(pool, q, must); }
   console.log(new Date().toISOString(), "free-search", JSON.stringify(vars), "must=" + must, engines, "->", merged.map((x) => x.url.replace(/^https?:\/\/(www\.)?/, "").split("/")[0]).join(" ") || "nothing");
   return await enrichResults(merged);
-}
-
-async function dbgEngines(q) {
-  const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
-  const e = encodeURIComponent(q);
-  const T = {
-    yahoo: ["https://search.yahoo.com/search?p=" + e],
-    brave: ["https://search.brave.com/search?q=" + e + "&source=web"],
-    mojeek: ["https://www.mojeek.com/search?q=" + e],
-    startpage: ["https://www.startpage.com/do/search?q=" + e],
-    ddglite: ["https://lite.duckduckgo.com/lite/", { method: "POST", body: "q=" + e, headers: { "content-type": "application/x-www-form-urlencoded" } }],
-    google: ["https://www.google.com/search?hl=en&num=8&q=" + e],
-    ecosia: ["https://www.ecosia.org/search?q=" + e],
-    searxbe: ["https://searx.be/search?format=json&q=" + e],
-    searxtiekoetter: ["https://searx.tiekoetter.com/search?format=json&q=" + e],
-    paulgo: ["https://paulgo.io/search?format=json&q=" + e],
-    github: ["https://api.github.com/search/repositories?per_page=5&q=" + e],
-    jina: ["https://s.jina.ai/" + e, { headers: { accept: "application/json" } }],
-    qwant: ["https://api.qwant.com/v3/search/web?count=8&locale=en_US&offset=0&q=" + e],
-    marginalia: ["https://search.marginalia.nu/search?query=" + e],
-    bingnomkt: ["https://www.bing.com/search?q=" + e],
-    bingcom: ["https://www.bing.com/search?q=" + e + "&form=QBLH&setmkt=en-us&setlang=en-us"],
-  };
-  const out = {};
-  await Promise.all(Object.entries(T).map(async ([k, [u, o]]) => {
-    try {
-      const r = await fetch(u, { ...(o || {}), headers: { "user-agent": UA, "accept-language": "en-US,en;q=0.9", ...((o || {}).headers || {}) }, signal: AbortSignal.timeout(9000) });
-      const t = await r.text();
-      out[k] = { status: r.status, size: t.length, stonic: (t.match(/stonic ?ai/gi) || []).length, stonicai_com: /stonicai\.com/i.test(t) };
-    } catch (err) { out[k] = { err: String(err.cause?.code || err.message).slice(0, 60) }; }
-  }));
-  for (const v of ["\"Stonic AI\"", "Stonic AI desktop character for Windows PC", "stonicai.com", "Stonic AI Windows assistant github", "Stonic AI Vehari"]) {
-    const p = await bingSearch(v); out["bing:" + v] = p.map((x) => x.url.replace(/^https?:\/\/(www\.)?/, "").split("/").slice(0, 2).join("/"));
-  }
-  const UAS = { chrome: UA, ff: "Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0", mob: "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36", curl: "curl/8.5.0" };
-  const PAR = { plain: "", en: "&setlang=en-US", cc: "&cc=us&setlang=en", form: "&form=QBLH", adlt: "&adlt=off" };
-  for (const [un, ua] of Object.entries(UAS)) for (const [pn, pq] of Object.entries(PAR)) {
-    try { const r = await fetch("https://www.bing.com/search?q=" + encodeURIComponent('"Stonic AI" Windows') + pq, { headers: { "user-agent": ua, "accept-language": "en-US,en;q=0.9" }, signal: AbortSignal.timeout(8000) }); const p = parseBing(await r.text()); out["bm:" + un + ":" + pn] = p.map((x) => x.url.replace(/^https?:\/\/(www\.)?/, "").split("/")[0]).join(","); } catch (err) { out["bm:" + un + ":" + pn] = "err"; }
-  }
-  try { const r = await fetch("https://html.duckduckgo.com/html/", { method: "POST", body: "q=" + e, headers: { "content-type": "application/x-www-form-urlencoded", "user-agent": UA, origin: "https://html.duckduckgo.com", referer: "https://html.duckduckgo.com/" } }); const t = await r.text(); out.ddgpost = { st: r.status, n: parseDdg(t).map((x) => x.url) }; } catch (err) { out.ddgpost = String(err.message); }
-  try { const r = await fetch("https://hn.algolia.com/api/v1/search?query=" + e); out.hn = (await r.json()).hits?.slice(0, 3).map((h) => h.title); } catch (err) { out.hn = String(err.message); }
-  return out;
 }
 const SEARCH_ON = "WEB SEARCH IS ON: you have live Google Search in this chat. Use it whenever his question is about real-world or current facts (people, companies, products, software, places, news, prices, results, dates) or you are not completely sure. Search first, then answer from what you found in your usual warm Roman Urdu with feminine grammar. Never say you cannot search the internet and never say you do not know before searching. If the search finds nothing clear, say that honestly. Do not paste links or numbered source lists in your text: the app shows the sources under your answer. If his message only says \"search kar ke batao\" or similar, search for the topic of the conversation so far.";
 export function searchQueryFrom(msgs) {   // msgs: [{role,text}]; a bare "search karke batao" borrows the topic of the previous user turn
@@ -535,7 +493,6 @@ const server = http.createServer(async (req, res) => {
     if (!o || !ALLOWED.includes(o)) return send(res, 403, { error: "origin not allowed" });
     return handleTts(req, res);
   }
-  if (req.method === "GET" && req.url.startsWith("/dbg-engines")) { const q = decodeURIComponent((req.url.split("q=")[1] || "Stonic AI").replace(/\+/g, " ")); const o = await dbgEngines(q); res.writeHead(200, { "content-type": "application/json" }); return res.end(JSON.stringify(o)); }
   if (req.method === "POST" && req.url === "/search") {   // web facts for providers that cannot search themselves (Groq, OpenAI, Pollinations...)
     const o = req.headers.origin;
     if (!o || !ALLOWED.includes(o)) return send(res, 403, { error: "origin not allowed" });
