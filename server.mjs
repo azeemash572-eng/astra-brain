@@ -375,9 +375,10 @@ export function cleanSearchQuery(q) {   // drop Roman-Urdu filler and "search ka
 }
 const BAD_RESULT = /porn|xxx|xnxx|xvideos|bokep|bokepi|sex(?!ton)|nude|escort|onlyfans|hentai|erotic|camgirl|casino|betting|slot ?gacor|viagra|jav\b|desi ?(mms|video)|adult/i;
 const okResult = (x) => !BAD_RESULT.test(x.url + " " + x.title) && !/\b(porn|xxx|nude|sex videos?|bokep)\b/i.test(x.snippet);
-async function bingSearch(q) {
+const BING_UAS = ["Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36", "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15"];
+async function bingSearch(q, n = 0) {   // from a datacenter IP Bing sometimes answers with random unrelated pages, so callers check relevance and retry with another phrasing / browser
   try {
-    const r = await fetch("https://www.bing.com/search?q=" + encodeURIComponent(q), { headers: { "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36", "accept-language": "en-US,en;q=0.9" }, signal: AbortSignal.timeout(7000) });
+    const r = await fetch("https://www.bing.com/search?q=" + encodeURIComponent(q), { headers: { "user-agent": BING_UAS[n % BING_UAS.length], "accept-language": "en-US,en;q=0.9" }, signal: AbortSignal.timeout(7000) });
     if (r.ok) return parseBing(await r.text());
   } catch {}
   return [];
@@ -439,9 +440,13 @@ export async function freeSearch(query) {
   const { vars, must } = searchVariants(q);
   let engines = "bing";
   const dm = (p) => p.map((x) => x.url.replace(/^https?:\/\/(www\.)?/, "").split("/")[0]).join(",") || "-";
-  let pool = (await Promise.all(vars.map(bingSearch))).flat();
+  let pool = []; let merged = [];
+  for (let n = 0; n < 6 && !merged.length; n++) {   // sequential, stop at the first attempt that really mentions the topic
+    const got = await bingSearch(vars[n % vars.length], Math.floor(n / vars.length));
+    pool = pool.concat(got); merged = rankResults(pool, q, must);
+    if (n === 0 && !must && merged.length) break;
+  }
   console.log("free-search pool bing:", dm(pool));
-  let merged = rankResults(pool, q, must);
   if (!merged.length) { engines += "+ddg"; pool = (await Promise.all(vars.map(ddgSearch))).flat(); console.log("free-search pool ddg:", dm(pool)); merged = rankResults(pool, q, must); }
   if (!merged.length) { engines += "+wiki"; pool = (await Promise.all(vars.slice(0, 2).map((v) => wikiSearch(v.replace(/"/g, ""))))).flat(); merged = rankResults(pool, q, must); }
   console.log(new Date().toISOString(), "free-search", JSON.stringify(vars), "must=" + must, engines, "->", merged.map((x) => x.url.replace(/^https?:\/\/(www\.)?/, "").split("/")[0]).join(" ") || "nothing");
