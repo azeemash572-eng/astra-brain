@@ -477,6 +477,10 @@ async function dbgEngines(q) {
       out[k] = { status: r.status, size: t.length, stonic: (t.match(/stonic ?ai/gi) || []).length, stonicai_com: /stonicai\.com/i.test(t) };
     } catch (err) { out[k] = { err: String(err.cause?.code || err.message).slice(0, 60) }; }
   }));
+  for (const v of ["\"Stonic AI\"", "Stonic AI desktop character for Windows PC", "stonicai.com", "Stonic AI Windows assistant github", "Stonic AI Vehari"]) {
+    const p = await bingSearch(v); out["bing:" + v] = p.map((x) => x.url.replace(/^https?:\/\/(www\.)?/, "").split("/").slice(0, 2).join("/"));
+  }
+  try { const r = await fetch("https://searx.tiekoetter.com/search?format=json&q=" + e, { headers: { "user-agent": UA } }); out.tk = (await r.text()).slice(0, 300); } catch {}
   return out;
 }
 const SEARCH_ON = "WEB SEARCH IS ON: you have live Google Search in this chat. Use it whenever his question is about real-world or current facts (people, companies, products, software, places, news, prices, results, dates) or you are not completely sure. Search first, then answer from what you found in your usual warm Roman Urdu with feminine grammar. Never say you cannot search the internet and never say you do not know before searching. If the search finds nothing clear, say that honestly. Do not paste links or numbered source lists in your text: the app shows the sources under your answer. If his message only says \"search kar ke batao\" or similar, search for the topic of the conversation so far.";
