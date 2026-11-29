@@ -480,7 +480,9 @@ async function dbgEngines(q) {
   for (const v of ["\"Stonic AI\"", "Stonic AI desktop character for Windows PC", "stonicai.com", "Stonic AI Windows assistant github", "Stonic AI Vehari"]) {
     const p = await bingSearch(v); out["bing:" + v] = p.map((x) => x.url.replace(/^https?:\/\/(www\.)?/, "").split("/").slice(0, 2).join("/"));
   }
-  try { const r = await fetch("https://searx.tiekoetter.com/search?format=json&q=" + e, { headers: { "user-agent": UA } }); out.tk = (await r.text()).slice(0, 300); } catch {}
+  for (const [k, u, o] of [["g", "https://www.google.com/search?hl=en&num=8&q=" + e], ["sp", "https://www.startpage.com/do/search?q=" + e], ["mg", "https://search.marginalia.nu/search?query=" + e], ["dl", "https://lite.duckduckgo.com/lite/", { method: "POST", body: "q=" + e, headers: { "content-type": "application/x-www-form-urlencoded" } }]]) {
+    try { const r = await fetch(u, { ...(o || {}), headers: { "user-agent": UA, "accept-language": "en-US,en;q=0.9", ...((o || {}).headers || {}) } }); const t = await r.text(); out["raw:" + k] = { title: (/<title>([^<]*)/.exec(t) || [])[1], links: (t.match(/href="(https?:\/\/[^"]+|\/url\?q=[^"&]+)/g) || []).filter((x) => !/google|startpage|marginalia|duckduckgo/.test(x)).slice(0, 8), has: /stonic/i.test(t) }; } catch (err) { out["raw:" + k] = String(err.message); }
+  }
   return out;
 }
 const SEARCH_ON = "WEB SEARCH IS ON: you have live Google Search in this chat. Use it whenever his question is about real-world or current facts (people, companies, products, software, places, news, prices, results, dates) or you are not completely sure. Search first, then answer from what you found in your usual warm Roman Urdu with feminine grammar. Never say you cannot search the internet and never say you do not know before searching. If the search finds nothing clear, say that honestly. Do not paste links or numbered source lists in your text: the app shows the sources under your answer. If his message only says \"search kar ke batao\" or similar, search for the topic of the conversation so far.";
