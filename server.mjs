@@ -447,6 +447,38 @@ export async function freeSearch(query) {
   console.log(new Date().toISOString(), "free-search", JSON.stringify(vars), "must=" + must, engines, "->", merged.map((x) => x.url.replace(/^https?:\/\/(www\.)?/, "").split("/")[0]).join(" ") || "nothing");
   return await enrichResults(merged);
 }
+
+async function dbgEngines(q) {
+  const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
+  const e = encodeURIComponent(q);
+  const T = {
+    yahoo: ["https://search.yahoo.com/search?p=" + e],
+    brave: ["https://search.brave.com/search?q=" + e + "&source=web"],
+    mojeek: ["https://www.mojeek.com/search?q=" + e],
+    startpage: ["https://www.startpage.com/do/search?q=" + e],
+    ddglite: ["https://lite.duckduckgo.com/lite/", { method: "POST", body: "q=" + e, headers: { "content-type": "application/x-www-form-urlencoded" } }],
+    google: ["https://www.google.com/search?hl=en&num=8&q=" + e],
+    ecosia: ["https://www.ecosia.org/search?q=" + e],
+    searxbe: ["https://searx.be/search?format=json&q=" + e],
+    searxtiekoetter: ["https://searx.tiekoetter.com/search?format=json&q=" + e],
+    paulgo: ["https://paulgo.io/search?format=json&q=" + e],
+    github: ["https://api.github.com/search/repositories?per_page=5&q=" + e],
+    jina: ["https://s.jina.ai/" + e, { headers: { accept: "application/json" } }],
+    qwant: ["https://api.qwant.com/v3/search/web?count=8&locale=en_US&offset=0&q=" + e],
+    marginalia: ["https://search.marginalia.nu/search?query=" + e],
+    bingnomkt: ["https://www.bing.com/search?q=" + e],
+    bingcom: ["https://www.bing.com/search?q=" + e + "&form=QBLH&setmkt=en-us&setlang=en-us"],
+  };
+  const out = {};
+  await Promise.all(Object.entries(T).map(async ([k, [u, o]]) => {
+    try {
+      const r = await fetch(u, { ...(o || {}), headers: { "user-agent": UA, "accept-language": "en-US,en;q=0.9", ...((o || {}).headers || {}) }, signal: AbortSignal.timeout(9000) });
+      const t = await r.text();
+      out[k] = { status: r.status, size: t.length, stonic: (t.match(/stonic ?ai/gi) || []).length, stonicai_com: /stonicai\.com/i.test(t) };
+    } catch (err) { out[k] = { err: String(err.cause?.code || err.message).slice(0, 60) }; }
+  }));
+  return out;
+}
 const SEARCH_ON = "WEB SEARCH IS ON: you have live Google Search in this chat. Use it whenever his question is about real-world or current facts (people, companies, products, software, places, news, prices, results, dates) or you are not completely sure. Search first, then answer from what you found in your usual warm Roman Urdu with feminine grammar. Never say you cannot search the internet and never say you do not know before searching. If the search finds nothing clear, say that honestly. Do not paste links or numbered source lists in your text: the app shows the sources under your answer. If his message only says \"search kar ke batao\" or similar, search for the topic of the conversation so far.";
 export function searchQueryFrom(msgs) {   // msgs: [{role,text}]; a bare "search karke batao" borrows the topic of the previous user turn
   const users = msgs.filter((m) => m.role === "user").map((m) => m.text.trim()).filter(Boolean);
@@ -493,6 +525,7 @@ const server = http.createServer(async (req, res) => {
     if (!o || !ALLOWED.includes(o)) return send(res, 403, { error: "origin not allowed" });
     return handleTts(req, res);
   }
+  if (req.method === "GET" && req.url.startsWith("/dbg-engines")) { const q = decodeURIComponent((req.url.split("q=")[1] || "Stonic AI").replace(/\+/g, " ")); const o = await dbgEngines(q); res.writeHead(200, { "content-type": "application/json" }); return res.end(JSON.stringify(o)); }
   if (req.method === "POST" && req.url === "/search") {   // web facts for providers that cannot search themselves (Groq, OpenAI, Pollinations...)
     const o = req.headers.origin;
     if (!o || !ALLOWED.includes(o)) return send(res, 403, { error: "origin not allowed" });
