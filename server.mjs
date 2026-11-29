@@ -375,6 +375,25 @@ export function cleanSearchQuery(q) {   // drop Roman-Urdu filler and "search ka
 }
 const BAD_RESULT = /porn|xxx|xnxx|xvideos|bokep|bokepi|sex(?!ton)|nude|escort|onlyfans|hentai|erotic|camgirl|casino|betting|slot ?gacor|viagra|jav\b|desi ?(mms|video)|adult/i;
 const okResult = (x) => !BAD_RESULT.test(x.url + " " + x.title) && !/\b(porn|xxx|nude|sex videos?|bokep)\b/i.test(x.snippet);
+export function parseJinaDdg(md) {   // r.jina.ai renders html.duckduckgo.com results as markdown: "## [title](ddg-redirect?uddg=REAL)" then snippet links
+  const out = [];
+  for (const blk of String(md).split(/\n(?=## \[)/).slice(1)) {
+    const h = /^## \[([^\]]+)\]\((https?:[^)\s]+)\)/.exec(blk); if (!h) continue;
+    let url = h[2]; const u = /[?&]uddg=([^&)]+)/.exec(url); if (u) { try { url = decodeURIComponent(u[1]); } catch {} }
+    if (!/^https?:\/\//.test(url) || /duckduckgo\.com\/(y\.js|l\/\?.*ad_)/.test(url)) continue;
+    const texts = [...blk.matchAll(/(?:^|\n)\[([^\]!][^\]]{25,})\]\(https?:[^)]+\)/g)].map((m) => decodeHtml(m[1].replace(/\*\*/g, ""))).filter((t) => !/^https?:\/\//.test(t));
+    out.push({ title: decodeHtml(h[1]).slice(0, 100), url, snippet: (texts.sort((a, b) => b.length - a.length)[0] || "").slice(0, 300) });
+    if (out.length >= 6) break;
+  }
+  return out;
+}
+async function jinaDdgSearch(q) {
+  try {
+    const r = await fetch("https://r.jina.ai/https://html.duckduckgo.com/html/?kl=us-en&q=" + encodeURIComponent(q), { headers: { accept: "text/plain", "user-agent": "Mozilla/5.0 AstraBrain" }, signal: AbortSignal.timeout(14000) });
+    if (r.ok) return parseJinaDdg(await r.text());
+  } catch {}
+  return [];
+}
 const BING_UAS = ["Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36", "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15"];
 async function bingSearch(q, n = 0) {   // from a datacenter IP Bing sometimes answers with random unrelated pages, so callers check relevance and retry with another phrasing / browser
   try {
@@ -438,47 +457,20 @@ export function searchVariants(q) {   // several phrasings: a short, obscure nam
 export async function freeSearch(query) {
   const q = cleanSearchQuery(query);
   const { vars, must } = searchVariants(q);
-  let engines = "bing";
+  let engines = "jina-ddg";
   const dm = (p) => p.map((x) => x.url.replace(/^https?:\/\/(www\.)?/, "").split("/")[0]).join(",") || "-";
-  let pool = []; let merged = [];
-  for (let n = 0; n < 6 && !merged.length; n++) {   // sequential, stop at the first attempt that really mentions the topic
-    const got = await bingSearch(vars[n % vars.length], Math.floor(n / vars.length));
-    pool = pool.concat(got); merged = rankResults(pool, q, must);
-    if (n === 0 && !must && merged.length) break;
+  let pool = (await Promise.all(vars.slice(0, 2).map(jinaDdgSearch))).flat();
+  console.log("free-search pool jina-ddg:", dm(pool));
+  let merged = rankResults(pool, q, must);
+  if (!merged.length) { engines += "+ddg"; pool = (await Promise.all(vars.slice(0, 2).map(ddgSearch))).flat(); merged = rankResults(pool, q, must); }
+  if (!merged.length) {
+    engines += "+bing";
+    for (let n = 0; n < 4 && !merged.length; n++) { pool = pool.concat(await bingSearch(vars[n % vars.length], Math.floor(n / vars.length))); merged = rankResults(pool, q, must); }
+    console.log("free-search pool bing:", dm(pool));
   }
-  console.log("free-search pool bing:", dm(pool));
-  if (!merged.length) { engines += "+ddg"; pool = (await Promise.all(vars.map(ddgSearch))).flat(); console.log("free-search pool ddg:", dm(pool)); merged = rankResults(pool, q, must); }
   if (!merged.length) { engines += "+wiki"; pool = (await Promise.all(vars.slice(0, 2).map((v) => wikiSearch(v.replace(/"/g, ""))))).flat(); merged = rankResults(pool, q, must); }
   console.log(new Date().toISOString(), "free-search", JSON.stringify(vars), "must=" + must, engines, "->", merged.map((x) => x.url.replace(/^https?:\/\/(www\.)?/, "").split("/")[0]).join(" ") || "nothing");
   return await enrichResults(merged);
-}
-
-async function dbgEngines(q) {
-  const UA = BING_UAS[0]; const e = encodeURIComponent(q); const out = {};
-  const dom = (arr) => arr.map((x) => x.replace(/^https?:\/\/(www\.)?/, "").split("/")[0]).join(",");
-  const T = {
-    rss: "https://www.bing.com/search?format=rss&q=" + e,
-    rss2: "https://www.bing.com/search?q=" + e + "&format=rss&count=10",
-    cn: "https://cn.bing.com/search?q=" + e + "&ensearch=1",
-    www4: "https://www4.bing.com/search?q=" + e,
-    news: "https://www.bing.com/news/search?q=" + e + "&format=rss",
-    searx: "https://searx.tiekoetter.com/search?q=" + e,
-    sp: "https://www.startpage.com/sp/search?query=" + e,
-    ddgl: "https://duckduckgo.com/html/?q=" + e,
-    yh: "https://search.yahoo.com/search?ei=UTF-8&p=" + e + "&fr=sfp",
-    yahoo2: "https://uk.search.yahoo.com/search?p=" + e,
-    plain: "https://www.bing.com/search?q=" + e,
-  };
-  await Promise.all(Object.entries(T).map(async ([k, u]) => {
-    try { const r = await fetch(u, { headers: { "user-agent": UA, "accept-language": "en-US,en;q=0.9" }, signal: AbortSignal.timeout(9000) }); const t = await r.text();
-      const links = (t.match(/<link>(https?:[^<]+)<\/link>/g) || []).map((x) => x.slice(6, -7)).concat(parseBing(t).map((x) => x.url)).concat((t.match(/href="(https?:\/\/[^"]+)"/g) || []).map((x) => x.slice(6, -1)).filter((x) => !/bing\.com|microsoft\.com|yahoo\.com|startpage|duckduckgo|searx|w3\.org/.test(x)));
-      out[k] = { st: r.status, n: t.length, stonic: (t.match(/stonicai/gi) || []).length, d: dom(links.slice(0, 8)) }; } catch (err) { out[k] = String(err.cause?.code || err.message).slice(0, 50); }
-  }));
-  const bu = "https://www.bing.com/search?q=" + e, du = "https://html.duckduckgo.com/html/?q=" + e;
-  const P = { jina_bing: "https://r.jina.ai/" + bu, jina_ddg: "https://r.jina.ai/" + du, allorigins: "https://api.allorigins.win/raw?url=" + encodeURIComponent(bu), allorigins_ddg: "https://api.allorigins.win/raw?url=" + encodeURIComponent(du), corsproxy: "https://corsproxy.io/?url=" + encodeURIComponent(bu), codetabs: "https://api.codetabs.com/v1/proxy/?quest=" + encodeURIComponent(bu), thingproxy: "https://thingproxy.freeboard.io/fetch/" + bu, corsanywhere: "https://cors-anywhere.herokuapp.com/" + bu, ddgd: "https://html.duckduckgo.com/html/?q=" + e + "&kl=us-en", wb: "https://web.archive.org/web/2/" + bu, jinaddg_json: "https://r.jina.ai/" + du };
-  await Promise.all(Object.entries(P).map(async ([k, u]) => { try { const r = await fetch(u, { headers: { "user-agent": UA, accept: "text/plain,text/html" }, signal: AbortSignal.timeout(20000) }); const t = await r.text(); out["p:" + k] = { st: r.status, n: t.length, stonicai: (t.match(/stonicai\.com/gi) || []).length, d: parseBing(t).map((x) => x.url).slice(0, 3).join(" "), head: t.slice(0, 120).replace(/\s+/g, " ") }; } catch (err) { out["p:" + k] = String(err.message); } }));
-  try { const r = await fetch("https://r.jina.ai/https://html.duckduckgo.com/html/?q=" + e, { headers: { "user-agent": UA } }); out.sample = (await r.text()).slice(0, 2600); } catch {}
-  return out;
 }
 const SEARCH_ON = "WEB SEARCH IS ON: you have live Google Search in this chat. Use it whenever his question is about real-world or current facts (people, companies, products, software, places, news, prices, results, dates) or you are not completely sure. Search first, then answer from what you found in your usual warm Roman Urdu with feminine grammar. Never say you cannot search the internet and never say you do not know before searching. If the search finds nothing clear, say that honestly. Do not paste links or numbered source lists in your text: the app shows the sources under your answer. If his message only says \"search kar ke batao\" or similar, search for the topic of the conversation so far.";
 export function searchQueryFrom(msgs) {   // msgs: [{role,text}]; a bare "search karke batao" borrows the topic of the previous user turn
@@ -526,7 +518,6 @@ const server = http.createServer(async (req, res) => {
     if (!o || !ALLOWED.includes(o)) return send(res, 403, { error: "origin not allowed" });
     return handleTts(req, res);
   }
-  if (req.method === "GET" && req.url.startsWith("/dbg-engines")) { const q = decodeURIComponent((req.url.split("q=")[1] || "Stonic AI").replace(/\+/g, " ")); const o = await dbgEngines(q); res.writeHead(200, { "content-type": "application/json" }); return res.end(JSON.stringify(o)); }
   if (req.method === "POST" && req.url === "/search") {   // web facts for providers that cannot search themselves (Groq, OpenAI, Pollinations...)
     const o = req.headers.origin;
     if (!o || !ALLOWED.includes(o)) return send(res, 403, { error: "origin not allowed" });
