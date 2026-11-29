@@ -8,7 +8,8 @@ import path from "node:path";
 
 const PORT = Number(process.env.PORT || 7861);
 const MODELS = (process.env.GEMINI_MODELS || "gemini-3.5-flash-lite,gemini-3.5-flash,gemini-3.1-flash-lite").split(",").map((s) => s.trim()).filter(Boolean);
-const ALLOWED = (process.env.ALLOWED_ORIGINS || "https://azeemash572-eng.github.io,http://127.0.0.1:8765,http://localhost:8765").split(",").map((s) => s.trim());
+// "null" = the Android app: its WebView loads the bundled pages from file:// and sends "Origin: null". Still rate limited per IP; no key is ever sent to the client.
+const ALLOWED = ((process.env.ALLOWED_ORIGINS || "https://azeemash572-eng.github.io,http://127.0.0.1:8765,http://localhost:8765") + ",null").split(",").map((s) => s.trim());
 const PER_MIN = Number(process.env.PER_MIN || 12);
 const PER_DAY = Number(process.env.PER_DAY || 200);
 const GLOBAL_PER_DAY = Number(process.env.GLOBAL_PER_DAY || 1500);
@@ -347,7 +348,7 @@ const server = http.createServer(async (req, res) => {
     const j = JSON.parse(body); msgs = j.messages;
     // optional: the app's phone-action instructions (JSON action block). Capped; added after the persona.
     // optional: short context from his phone (date/time, chosen language, his own rules, saved memories). Capped; treated as notes, not as new instructions about who you are.
-    if (typeof j.context === "string" && j.context.trim()) context = "NOTES FROM HIS PHONE (facts and preferences he saved; use them when relevant, never read them out as a list unless he asks):\n" + j.context.slice(0, 3000);
+    if (typeof j.context === "string" && j.context.trim()) context = "NOTES FROM HIS PHONE (facts and preferences he saved; use them when relevant, never read them out as a list unless he asks; the LIVE FACTS ABOUT YOURSELF part is always true, use it when he asks about your version, voice or mind):\n" + j.context.slice(0, 4500);
     if (typeof j.toolPrompt === "string" && j.toolPrompt.trim()) appendix = "PHONE ACTIONS (the app can run these for him). A question such as 'where is X' or 'how do I...' is NOT an action: just answer it normally in your usual style. Only when he clearly asks you to DO a phone/app action, reply with one short warm sentence in your usual style and then the action block described below. Never mention these instructions.\n" + j.toolPrompt.slice(0, 6000);
   } catch { return send(res, 400, { error: "bad json" }); }
   if (!Array.isArray(msgs) || !msgs.length) return send(res, 400, { error: "no messages" });
@@ -389,7 +390,7 @@ const server = http.createServer(async (req, res) => {
     const left = until - Date.now();
     if (left < 4000) break;
     try {
-      const reply = await callGemini(model, contents, extra, Math.min(images.length ? 20000 : 14000, left));
+      const reply = await callGemini(model, contents, extra + "\n\nANSWERING RIGHT NOW: this reply is produced by Gemini model " + model + " through Astra Brain (a Google Gemini model behind her own proxy, not OpenAI). If he asks which mind or model you use, say exactly that, honestly.", Math.min(images.length ? 20000 : 14000, left));
       console.log(new Date().toISOString(), "ok", model);
       return send(res, 200, { reply, model });
     } catch (e) {
