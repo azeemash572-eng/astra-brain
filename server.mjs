@@ -370,12 +370,12 @@ export function parseBing(html) {
   return out;
 }
 export function cleanSearchQuery(q) {   // drop Roman-Urdu filler and "search kar ke batao" so the engine sees the topic
-  const c = String(q || "").replace(/\b(search|serch|google|dhoondo|dhundo|talash|kar|kr|ke|k|karke|krke|btao|batao|bata|do|dena|mje|mujhe|mujhay|mjhe|please|plz|zara|kya|kia|hai|hain|jo|ne|ka|ki|liye|ko|se|aur|phir|ab|dobara|bande|banda|banai|banaya|banayi)\b/gi, " ").replace(/[,.;:!?]+/g, " ").replace(/\s+/g, " ").trim();
+  const c = String(q || "").replace(/\b(search|serch|google|dhoondo|dhundo|talash|kar|kr|ke|k|karke|krke|btao|batao|bata|do|dena|mje|mujhe|mujhay|mjhe|please|plz|zara|kya|kia|hai|hain|jo|ne|ka|ki|liye|ko|se|aur|phir|ab|dobara|bande|banda|banai|banaya|banayi|kaun|kon|abhi)\b/gi, " ").replace(/[,.;:!?]+/g, " ").replace(/\s+/g, " ").trim();
   return (c.length >= 4 ? c : String(q || "")).slice(0, 200);
 }
 async function oneSearch(q) {
   try {
-    const r = await fetch("https://www.bing.com/search?setlang=en&q=" + encodeURIComponent(q), { headers: { "user-agent": "Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0", "accept-language": "en-US,en;q=0.9" }, signal: AbortSignal.timeout(7000) });
+    const r = await fetch("https://www.bing.com/search?setlang=en&cc=US&mkt=en-US&q=" + encodeURIComponent(q), { headers: { "user-agent": "Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0", "accept-language": "en-US,en;q=0.9" }, signal: AbortSignal.timeout(7000) });
     if (r.ok) { const res = parseBing(await r.text()); if (res.length) return { engine: "bing", res }; }
   } catch {}
   try {
@@ -401,13 +401,38 @@ export function rankResults(results, query) {   // keep the results that actuall
   const best = all.length ? all[0].s : 0;
   return all.filter((o) => o.s >= Math.max(1, Math.ceil(best / 2))).map((o) => o.x).slice(0, 5);
 }
+async function pageDigest(url) {   // short readable excerpt (description + first paragraphs) of one result page, so the answer is based on more than a search snippet
+  try {
+    const r = await fetch(url, { headers: { "user-agent": "Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0", "accept-language": "en-US,en;q=0.9" }, redirect: "follow", signal: AbortSignal.timeout(4500) });
+    if (!r.ok || !/text\/html/.test(r.headers.get("content-type") || "")) return "";
+    const html = (await r.text()).slice(0, 400000);
+    const meta = (n) => { const m = new RegExp('<meta[^>]+(?:name|property)=["\']' + n + '["\'][^>]+content=["\']([^"\']+)', "i").exec(html) || new RegExp('<meta[^>]+content=["\']([^"\']+)["\'][^>]+(?:name|property)=["\']' + n + '["\']', "i").exec(html); return m ? decodeHtml(m[1]) : ""; };
+    const title = decodeHtml((/<title[^>]*>([\s\S]*?)<\/title>/i.exec(html) || [])[1] || "");
+    const paras = (html.replace(/<(script|style|nav|footer|header)[\s\S]*?<\/\1>/gi, " ").match(/<p[^>]*>[\s\S]*?<\/p>/gi) || []).map(decodeHtml).filter((t) => t.length > 60).slice(0, 4).join(" ");
+    return [title, meta("description") || meta("og:description"), paras].filter(Boolean).join(" | ").slice(0, 800);
+  } catch { return ""; }
+}
+export async function enrichResults(list) {
+  const top = list.slice(0, 2);
+  const digs = await Promise.all(top.map((x) => pageDigest(x.url)));
+  return list.map((x, i) => (digs[i] ? { ...x, snippet: (x.snippet + " || PAGE: " + digs[i]).slice(0, 1000) } : x));
+}
+export function searchVariants(q) {   // several phrasings: Bing's results for a short, obscure name vary a lot between networks
+  const words = q.split(" ").filter(Boolean);
+  const caps = []; for (const w of words) { if (/^[A-Z0-9]/.test(w)) caps.push(w); else if (caps.length) break; }
+  const name = caps.length >= 2 ? caps.join(" ") : caps[0] || "";
+  const rest = words.filter((w) => !caps.includes(w)).join(" ");
+  const out = [q];
+  if (name) { out.push('"' + name + '" ' + rest); out.push(name + " " + (rest || "") + " official website about"); }
+  return [...new Set(out.map((x) => x.replace(/\s+/g, " ").trim()).filter(Boolean))].slice(0, 3);
+}
 export async function freeSearch(query) {
   const q = cleanSearchQuery(query);
-  const core = q.split(" ").filter((w) => /^[A-Z0-9]/.test(w) || w.length > 5).slice(0, 5).join(" ");   // second, shorter query from the capitalised / long words
-  const runs = await Promise.all([oneSearch(q), core && core !== q ? oneSearch(core) : Promise.resolve({ engine: "none", res: [] })]);
-  const merged = rankResults(runs.flatMap((r) => r.res), q + " " + core);
-  console.log(new Date().toISOString(), "free-search", JSON.stringify(q), runs.map((r) => r.engine + ":" + r.res.length).join(","), "->", merged.map((x) => x.url.replace(/^https?:\/\/(www\.)?/, "").split("/")[0]).join(" "));
-  return merged;
+  const vars = searchVariants(q);
+  const runs = await Promise.all(vars.map((v) => oneSearch(v)));
+  const merged = rankResults(runs.flatMap((r) => r.res), q);
+  console.log(new Date().toISOString(), "free-search", JSON.stringify(vars), runs.map((r) => r.engine + ":" + r.res.length).join(","), "->", merged.map((x) => x.url.replace(/^https?:\/\/(www\.)?/, "").split("/")[0]).join(" "));
+  return await enrichResults(merged);
 }
 const SEARCH_ON = "WEB SEARCH IS ON: you have live Google Search in this chat. Use it whenever his question is about real-world or current facts (people, companies, products, software, places, news, prices, results, dates) or you are not completely sure. Search first, then answer from what you found in your usual warm Roman Urdu with feminine grammar. Never say you cannot search the internet and never say you do not know before searching. If the search finds nothing clear, say that honestly. Do not paste links or numbered source lists in your text: the app shows the sources under your answer. If his message only says \"search kar ke batao\" or similar, search for the topic of the conversation so far.";
 export function searchQueryFrom(msgs) {   // msgs: [{role,text}]; a bare "search karke batao" borrows the topic of the previous user turn
